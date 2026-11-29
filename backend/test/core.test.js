@@ -657,3 +657,17 @@ test("掃描：已知配股要還原（10% 配股前 110／後 100 的技術分�
   U._test_clear(); const lite = await runScan(spy, { mode: "volume", limit: 10, lite: true }); assert.ok(lite.stocks.length > 0); assert.strictEqual(asked.length, 0, "lite 不應抓股利");
   U._test_clear(); const full = await runScan(spy, { mode: "volume", limit: 10 }); assert.deepStrictEqual(asked.slice().sort(), full.stocks.map((s) => s.code).sort(), "只查候選股");
 });
+
+test("掃描：沒有官方股數變動清單來源時與取得失敗一樣不計技術分；成功回傳空清單則正常", async () => {
+  const U = require("../src/util"), snap = await demo.getMarketSnapshot();
+  // 人工日 K（測試資料）：80 根平價，價位等於該檔快照價（避免快照併入時產生跳動）
+  const hist = async (c) => { const h = flat(80, () => snap.stocks.get(c).price); h.volumes = h.closes.map(() => 1e6); h.code = c; return h; };
+  const src = (over) => srcWith(Object.assign({ getHistory: hist, getDividends: async () => ({ events: [] }) }, over));
+  const noSrc = src({}); delete noSrc.getSplitMap; assert.strictEqual(noSrc.getSplitMap, undefined);
+  for (const mode of ["volume", "momentum"]) {
+    U._test_clear(); const r = await runScan(noSrc, { mode, limit: 5 });
+    assert.strictEqual(r.partial, true, mode); for (const s of r.stocks) { assert.strictEqual(s.techNote, "沒有官方股數變動清單來源", mode + " " + s.code); assert.ok(s.suggestion.startsWith("（沒有官方股數變動清單來源，技術面未計分）")); }
+    U._test_clear(); const ok = await runScan(src({ getSplitMap: async () => new Map() }), { mode, limit: 5 });
+    assert.ok(ok.stocks.every((s) => s.techNote === null), mode + "：成功回傳空清單應正常計分");
+  }
+});

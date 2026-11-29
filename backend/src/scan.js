@@ -32,7 +32,8 @@ async function withHistory(src, rows) {
   const hs = await mapLimit(rows, 4, (r) => src.getHistory(r.code, daysAgo(200)));
   const enough = (i) => !!(hs[i] && hs[i].closes.length >= 30);
   // 公司行動資料：官方股數變動清單（全市場一份）＋股利紀錄（配股、除息）。取得失敗時不默認完整，該候選不計技術分。
-  let splits = null, splitFail = null; try { splits = src.getSplitMap ? await src.getSplitMap() : new Map(); } catch (e) { splitFail = "官方股數變動清單取得失敗"; }
+  let splits = null, splitFail = null; // 沒有清單來源與取得失敗一樣不算完成檢查；成功回傳空 Map 才是「查無股數變動」
+  if (!src.getSplitMap) splitFail = "沒有官方股數變動清單來源"; else try { splits = await src.getSplitMap(); } catch (e) { splitFail = "官方股數變動清單取得失敗"; }
   // 股利紀錄只查「有足夠日 K、要計技術分」的候選股（沿用 getDividends 的快取）；首頁 lite 模式不會走到這裡
   const divs = await mapLimit(rows, 4, async (r, i) => (!enough(i) ? null : !src.getDividends ? { fail: "沒有股利資料來源" } : { ev: ((await src.getDividends(r.code)) || {}).events || [] }));
   let cls = null, clsFail = null; // 只有清單中有 ETF 時才查官方基金分類（判定漲跌幅限制）
