@@ -30,15 +30,22 @@ function universeOf(all, universe) {
 async function withHistory(src, rows) {
   const { mergeBar } = require("./analyze"), { adjustPrices, cutAfterJumps, priceLimit, limitOpts } = require("./quant");
   const hs = await mapLimit(rows, 4, (r) => src.getHistory(r.code, daysAgo(200)));
-  let splits = new Map(); try { if (src.getSplitMap) splits = await src.getSplitMap(); } catch (e) { /* 清單取不到時維持原始價格 */ }
+  const enough = (i) => !!(hs[i] && hs[i].closes.length >= 30);
+  // 公司行動資料：官方股數變動清單（全市場一份）＋股利紀錄（配股、除息）。取得失敗時不默認完整，該候選不計技術分。
+  let splits = null, splitFail = null; try { splits = src.getSplitMap ? await src.getSplitMap() : new Map(); } catch (e) { splitFail = "官方股數變動清單取得失敗"; }
+  // 股利紀錄只查「有足夠日 K、要計技術分」的候選股（沿用 getDividends 的快取）；首頁 lite 模式不會走到這裡
+  const divs = await mapLimit(rows, 4, async (r, i) => (!enough(i) ? null : !src.getDividends ? { fail: "沒有股利資料來源" } : { ev: ((await src.getDividends(r.code)) || {}).events || [] }));
   let cls = null, clsFail = null; // 只有清單中有 ETF 時才查官方基金分類（判定漲跌幅限制）
   if (rows.some((r) => /^00/.test(r.code)) && src.getEtfClassMap) { try { cls = await src.getEtfClassMap(); } catch (e) { clsFail = "證交所基金分類取得失敗"; } }
-  return rows.map((r, i) => { if (!(hs[i] && hs[i].closes.length >= 30)) return { r, ind: null };
-    const merged = mergeBar(hs[i], r), a = adjustPrices(merged, null, splits.get(r.code) || [], limitOpts(priceLimit(r.code, cls && cls.get(r.code), clsFail)));
-    // 掃描沒有股利資料：大額除息也可能被列為無法解釋的跳動，此時只會讓可用資料變短（保守），不會產生跨越斷點的指標
-    const c = cutAfterJumps(a.price, a.unexplained).series;
-    return { r, ind: c.closes.length >= 30 ? snapshot(c) : null }; });
+  return rows.map((r, i) => { if (!enough(i)) return { r, ind: null, note: "缺K線" };
+    const dv = divs[i], miss = [splitFail, !dv ? "股利紀錄取得失敗" : dv.fail].filter(Boolean); // mapLimit 在請求失敗時回傳 null
+    if (miss.length) return { r, ind: null, note: miss.join("、") }; // 無法區分配股、分割與真實漲跌：不產生技術指標
+    const merged = mergeBar(hs[i], r), a = adjustPrices(merged, dv.ev, splits.get(r.code) || [], limitOpts(priceLimit(r.code, cls && cls.get(r.code), clsFail)));
+    // 與個股頁相同：技術指標用股數還原後的價位（分割、面額變更、配股），查無公告的跳動之後才截斷
+    const c = cutAfterJumps(a.price, a.unexplained).series, ok = c.closes.length >= 30;
+    return { r, ind: ok ? snapshot(c) : null, note: ok ? null : "查無公告的價格跳動後資料不足" }; });
 }
+const untech = (note) => "（" + (note || "缺K線") + "，技術面未計分）";
 const base = (r) => ({ code: r.code, name: r.name, price: r.price, changePct: pctStr(r.changePct), volume: r.volume, sector: r.industry });
 
 async function runScan(src, { mode = "volume", limit = 20, universe = "custom", lite = false }) {
@@ -84,16 +91,16 @@ async function compute0(src, mode, limit, universe) {
     const pool = all.filter((r) => !r.isETF && (mode === "volume" || r.volume >= 300)); // 評分模型針對個股，ETF（含槓反）不列入
     const sorted = pool.slice().sort(mode === "volume" ? (a, b) => b.volume - a.volume : mode === "change" ? (a, b) => b.changePct - a.changePct : (a, b) => a.changePct - b.changePct);
     const rows = await withHistory(src, sorted.slice(0, limit));
-    return { mode, partial: rows.some((x) => !x.ind), stocks: rows.map(({ r, ind }) => { const sc = scored(r, ind); return Object.assign(base(r), scoreCols(sc), { suggestion: (ind ? "" : "（缺K線，技術面未計分）") + S.suggestionOf(sc, ind) }); }) };
+    return { mode, partial: rows.some((x) => !x.ind), stocks: rows.map(({ r, ind, note }) => { const sc = scored(r, ind); return Object.assign(base(r), scoreCols(sc), { suggestion: (ind ? "" : untech(note)) + S.suggestionOf(sc, ind), techNote: ind ? null : note }); }) };
   }
 
   if (mode === "momentum") {
     const pool = universeOf(all, universe).filter((r) => !r.isETF);
     const pre = pool.map((r) => ({ r, m: S.momentumOf(r, null, { valuePct: valueRank.get(r.code), sector: secOf(r) }).momentumScore })).sort((a, b) => b.m - a.m).slice(0, limit + 10);
     const rows = await withHistory(src, pre.map((x) => x.r));
-    const out = rows.map(({ r, ind }) => { const m = S.momentumOf(r, ind, { valuePct: valueRank.get(r.code), sector: secOf(r) }), sc = scored(r, ind);
-      return Object.assign(base(r), scoreCols(sc), m, { suggestion: m.momentumScore >= 80 ? "動能強，留意是否過熱與隔日量能" : m.momentumScore >= 60 ? "動能偏強，觀察能否續量" : "動能普通" }); });
-    return { mode, universe, scanned: pool.length, stocks: out.sort((a, b) => b.momentumScore - a.momentumScore).slice(0, limit) };
+    const out = rows.map(({ r, ind, note }) => { const m = S.momentumOf(r, ind, { valuePct: valueRank.get(r.code), sector: secOf(r) }), sc = scored(r, ind);
+      return Object.assign(base(r), scoreCols(sc), m, { suggestion: (ind ? "" : untech(note)) + (m.momentumScore >= 80 ? "動能強，留意是否過熱與隔日量能" : m.momentumScore >= 60 ? "動能偏強，觀察能否續量" : "動能普通"), techNote: ind ? null : note }); });
+    return { mode, universe, scanned: pool.length, partial: rows.some((x) => !x.ind), stocks: out.sort((a, b) => b.momentumScore - a.momentumScore).slice(0, limit) };
   }
 
   if (mode === "limitup") {

@@ -233,9 +233,10 @@ test("掃描：近期有官方分割的股票，技術面評分不得被假崩�
   U._test_clear(); const got = await runScan(splitSrc, { mode: "volume", limit: 30 }), g = got.stocks.find((s) => s.code === code);
   assert.strictEqual(g.techScore, want.techScore, "有官方公告時，還原後的技術面評分應與未分割時相同"); assert.strictEqual(g.volScore, want.volScore);
   for (const s of got.stocks) if (s.code !== code) assert.deepStrictEqual(s, base.stocks.find((x) => x.code === s.code), s.code + " 不應受影響");
-  // 沒有公告（清單取不到）時：不還原、也不崩潰
+  // 官方股數變動清單取不到：不默認完整 → 所有候選都不計技術分並說明原因（不崩潰、其他欄位照常）
   U._test_clear(); const noList = await runScan(srcWith({ getHistory: splitSrc.getHistory, getSplitMap: async () => { throw new Error("down"); } }), { mode: "volume", limit: 30 });
-  assert.ok(noList.stocks.find((s) => s.code === code));
+  assert.ok(noList.stocks.find((s) => s.code === code)); assert.strictEqual(noList.partial, true);
+  for (const s of noList.stocks) { assert.strictEqual(s.techNote, "官方股數變動清單取得失敗", s.code); assert.ok(s.suggestion.startsWith("（官方股數變動清單取得失敗，技術面未計分）"), s.code); }
 });
 
 // ── 2026-11-17 獨立實測問題的回歸測試 ──
@@ -625,4 +626,34 @@ test("Codex 反例：/history 已知配股要回傳股數還原價並揭露換�
     for (const f of ["opens", "highs", "lows", "closes", "volumes"]) assert.deepStrictEqual(j[f], raw[f], f);
     assert.deepStrictEqual(j.splitAdjusted, []); assert.deepStrictEqual(j.unexplained, []); assert.strictEqual(j.checkNote, null);
   } finally { Object.assign(demo, { getHistory: keep.h, getSplitMap: keep.s, getDividends: keep.d }); U._test_clear(); await new Promise((r) => server.close(r)); }
+});
+
+test("掃描：已知配股要還原（10% 配股前 110／後 100 的技術分＝全程 100 的等價序列）；股利紀錄取得失敗時不默認完整；首頁 lite 不抓股利", async () => {
+  const U = require("../src/util"), snap = await demo.getMarketSnapshot();
+  U._test_clear(); const base = await runScan(demo, { mode: "volume", limit: 10 }), X = base.stocks[0].code, p = snap.stocks.get(X).price;
+  // 人工日 K（測試資料）：200 根穩定上升到快照價 p（避免快照併入時再產生跳動）；事件日在倒數第 30 根，之前的原始價為真實價 ×1.1（10% 配股前 110／後 100 的比例）
+  const T = (i) => p * (0.85 + 0.15 * i / 199), raw = flat(200, (i) => (i < 170 ? 1.1 * T(i) : T(i))), ev = raw.dates[170]; raw.volumes = raw.closes.map(() => 1e6);
+  const eqv = flat(200, T); eqv.volumes = raw.volumes.map((v, i) => (i < 170 ? v * 1.1 : v)); // 配股還原後的等價序列（全程同一股數基準）
+  const hist = (h) => async (c, s, e) => (c === X ? Object.assign(JSON.parse(JSON.stringify(h)), { code: c }) : demo.getHistory(c, s, e));
+  const divs = (over) => async (c) => (c === X ? over : demo.getDividends(c));
+  const pick = (r) => { const x = r.stocks.find((s) => s.code === X); return [x.techScore, x.volScore, x.score, x.techNote]; };
+  U._test_clear(); const adj = await runScan(srcWith({ getHistory: hist(raw), getDividends: divs({ events: [{ date: ev, cash: 0, stock: 1 }] }) }), { mode: "volume", limit: 10 });
+  U._test_clear(); const ref = await runScan(srcWith({ getHistory: hist(eqv), getDividends: divs(null) }), { mode: "volume", limit: 10 });
+  assert.deepStrictEqual(pick(adj), pick(ref), "配股還原後的技術分要等於等價序列"); assert.strictEqual(pick(adj)[3], null);
+  // 同一條序列若不知道配股（查無紀錄），9.1% 的除權缺口就是真實跌幅 → 技術分不同（證明上面的對照有鑑別力）
+  U._test_clear(); const naive = await runScan(srcWith({ getHistory: hist(raw), getDividends: divs(null) }), { mode: "volume", limit: 10 });
+  assert.notDeepStrictEqual(pick(naive).slice(0, 2), pick(ref).slice(0, 2));
+  for (const s of adj.stocks) if (s.code !== X) assert.deepStrictEqual(s, base.stocks.find((y) => y.code === s.code), s.code + " 不應受影響");
+  // 股利紀錄取得失敗：該檔不計技術分並說明原因；其他檔不受影響
+  U._test_clear(); const bad = await runScan(srcWith({ getHistory: hist(raw), getDividends: async (c) => { if (c === X) throw new Error("quota"); return demo.getDividends(c); } }), { mode: "volume", limit: 10 });
+  const b = bad.stocks.find((s) => s.code === X); assert.strictEqual(b.techNote, "股利紀錄取得失敗"); assert.ok(b.suggestion.startsWith("（股利紀錄取得失敗，技術面未計分）")); assert.strictEqual(bad.partial, true);
+  assert.notDeepStrictEqual(b.techScore, pick(ref)[0], "失敗時不得沿用未還原序列算出的技術分");
+  for (const s of bad.stocks) if (s.code !== X) assert.deepStrictEqual(s, base.stocks.find((y) => y.code === s.code), s.code + " 不應受影響");
+  // 動能模式同樣標示
+  U._test_clear(); const mo = await runScan(srcWith({ getDividends: async () => { throw new Error("quota"); } }), { mode: "momentum", limit: 5 });
+  assert.ok(mo.partial && mo.stocks.every((s) => s.techNote === "股利紀錄取得失敗"));
+  // 只對候選股查股利；首頁 lite 完全不查
+  const asked = []; const spy = srcWith({ getDividends: async (c) => { asked.push(c); return demo.getDividends(c); } });
+  U._test_clear(); const lite = await runScan(spy, { mode: "volume", limit: 10, lite: true }); assert.ok(lite.stocks.length > 0); assert.strictEqual(asked.length, 0, "lite 不應抓股利");
+  U._test_clear(); const full = await runScan(spy, { mode: "volume", limit: 10 }); assert.deepStrictEqual(asked.slice().sort(), full.stocks.map((s) => s.code).sort(), "只查候選股");
 });
