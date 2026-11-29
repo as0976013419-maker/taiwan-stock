@@ -360,7 +360,7 @@ function renderScan(stocks, prefix) {
   // 「分數」欄依模式顯示不同的分數；「等級」欄一律是綜合評分的分級（兩者不可混為一談）
   var scoreHead = isMomentumMode ? ['動能分數', '動能分數 0–100：漲幅、收盤位置、量能、均線與族群熱度（不是綜合評分，不決定等級）']
     : isLimitup ? ['鎖漲停分數', '鎖漲停觀察分數 0–100（不是綜合評分）'] : isDisposition ? ['處置強弱', '處置期間相對強弱 0–100（不是買進評分）'] : ['綜合評分', '綜合評分（100 分滿分）：基本面＋技術面＋量價＋籌碼＋融資＋題材'];
-  var compColor = function(v) { return v >= 80 ? "#ef4444" : v >= 65 ? "#f59e0b" : v >= 50 ? "#6b7280" : "#374151"; }; // 與分級說明相同的綜合評分門檻
+  var compColor = function(v) { return v >= 80 ? "#ef4444" : v >= 65 ? "#f59e0b" : v >= 50 ? "#6b7280" : "var(--text2)"; }; // 與分級說明相同的綜合評分門檻；低分用主題文字色，深淺模式都可讀
   if (!stocks || !stocks.length) { document.getElementById("scanResult").innerHTML = (prefix || "") + '<div class="scan-msg">' + (isLimitup ? '目前沒有漲幅超過 3% 的股票' : isDisposition ? '目前沒有處置股／注意股資料' : '無資料') + '</div>'; return; }
 
   // 處置股警語
@@ -374,7 +374,7 @@ function renderScan(stocks, prefix) {
     + '<span style="color:#ef4444">80-100 強勢觀察🔥</span>'
     + '<span style="color:#f59e0b">65-79 可試單👀</span>'
     + '<span style="color:#6b7280">50-64 等待整理⏳</span>'
-    + '<span style="color:#374151">0-49 不建議❌</span>'
+    + '<span style="color:var(--text2)">0-49 不建議❌</span>'
     + (isMomentumMode ? '<span style="color:var(--text3)">｜「動能分數」欄另依動能高低著色（≥80 紅、60–79 橘），與等級無關</span>' : '')
     + '</div>';
 
