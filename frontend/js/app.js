@@ -356,6 +356,11 @@ function renderSectorScan(data, prefix) {
 function renderScan(stocks, prefix) {
   var isLimitup      = (typeof scanMode !== 'undefined' && scanMode === 'limitup');
   var isDisposition  = (typeof scanMode !== 'undefined' && scanMode === 'disposition');
+  var isMomentumMode = (typeof scanMode !== 'undefined' && scanMode === 'momentum');
+  // 「分數」欄依模式顯示不同的分數；「等級」欄一律是綜合評分的分級（兩者不可混為一談）
+  var scoreHead = isMomentumMode ? ['動能分數', '動能分數 0–100：漲幅、收盤位置、量能、均線與族群熱度（不是綜合評分，不決定等級）']
+    : isLimitup ? ['鎖漲停分數', '鎖漲停觀察分數 0–100（不是綜合評分）'] : isDisposition ? ['處置強弱', '處置期間相對強弱 0–100（不是買進評分）'] : ['綜合評分', '綜合評分（100 分滿分）：基本面＋技術面＋量價＋籌碼＋融資＋題材'];
+  var compColor = function(v) { return v >= 80 ? "#ef4444" : v >= 65 ? "#f59e0b" : v >= 50 ? "#6b7280" : "#374151"; }; // 與分級說明相同的綜合評分門檻
   if (!stocks || !stocks.length) { document.getElementById("scanResult").innerHTML = (prefix || "") + '<div class="scan-msg">' + (isLimitup ? '目前沒有漲幅超過 3% 的股票' : isDisposition ? '目前沒有處置股／注意股資料' : '無資料') + '</div>'; return; }
 
   // 處置股警語
@@ -363,13 +368,14 @@ function renderScan(stocks, prefix) {
     ? '<div style="background:rgba(249,115,22,.12);border:1px solid rgba(249,115,22,.5);border-radius:6px;padding:8px 14px;margin-bottom:10px;font-size:11px;color:#f97316;font-family:IBM Plex Mono,monospace">⚠️ 處置股波動大、流動性差，僅供觀察，不代表買進建議。此模式的分數只反映處置期間的相對強弱。</div>'
     : "";
 
-  // 分級圖例
-  var legend = '<div style="display:flex;gap:12px;flex-wrap:wrap;margin-bottom:8px;font-size:11px;font-family:IBM Plex Mono,monospace">'
-    + '<span>分級：</span>'
+  // 分級圖例：只適用綜合評分（「等級」欄）；鎖漲停與處置模式沒有等級欄，不顯示
+  var legend = (isLimitup || isDisposition) ? '' : '<div style="display:flex;gap:12px;flex-wrap:wrap;margin-bottom:8px;font-size:11px;font-family:IBM Plex Mono,monospace">'
+    + '<span>「等級」欄＝綜合評分分級：</span>'
     + '<span style="color:#ef4444">80-100 強勢觀察🔥</span>'
     + '<span style="color:#f59e0b">65-79 可試單👀</span>'
     + '<span style="color:#6b7280">50-64 等待整理⏳</span>'
     + '<span style="color:#374151">0-49 不建議❌</span>'
+    + (isMomentumMode ? '<span style="color:var(--text3)">｜「動能分數」欄另依動能高低著色（≥80 紅、60–79 橘），與等級無關</span>' : '')
     + '</div>';
 
   var wrap = document.createElement("div"); wrap.style.overflowX = "auto";
@@ -378,8 +384,8 @@ function renderScan(stocks, prefix) {
   table.innerHTML = '<thead><tr>'
     + '<th>代號</th><th>名稱</th><th>股價</th><th>漲跌</th>'
     + '<th title="成交量（張）">成交量</th>'
-    + '<th title="綜合評分（100分滿分）">評分</th>'
-    + '<th title="分級">' + (isLimitup ? '族群' : isDisposition ? '狀態' : '等級') + '</th>'
+    + '<th title="' + scoreHead[1] + '">' + scoreHead[0] + '</th>'
+    + '<th title="' + (isLimitup ? '族群' : isDisposition ? '狀態' : '綜合評分的分級（依綜合評分，不是動能分數）') + '">' + (isLimitup ? '族群' : isDisposition ? '狀態' : '等級（綜合分）') + '</th>'
     + '<th>建議</th>'
     + '<th title="基本面(20)+技術面(25)+量價(15)+籌碼(20)+融資(10)+題材(10)" style="font-size:9px">基/技/量<br>碼/資/材</th>'
     + '<th></th>'
@@ -396,6 +402,10 @@ function renderScan(stocks, prefix) {
     var scoreColor = (isLimitup || isMomentum)
       ? (sc >= 80 ? "#ef4444" : sc >= 60 ? "#f59e0b" : sc >= 40 ? "#6b7280" : "#374151")
       : (sc >= 80 ? "#ef4444" : sc >= 65 ? "#f59e0b" : sc >= 50 ? "#6b7280" : "#374151");
+
+    var comp = +s.score || 0, partial = !!s.techNote;
+    var gradeCell = '<span style="color:' + compColor(comp) + '">' + (isMomentumMode ? '綜合 ' + esc(comp) + '・' : '') + esc(s.grade||"—") + '</span>'
+      + (partial ? '<div style="font-size:9px;color:var(--yellow,#f59e0b);font-weight:400" title="技術面未計分：' + esc(s.techNote) + '">部分資料</div>' : '');
 
     // 分數環形進度（簡易版）
     var scoreBar = '<div style="display:flex;align-items:center;gap:4px">'
@@ -448,7 +458,7 @@ function renderScan(stocks, prefix) {
       + '<td class="' + chgCls + '" style="font-family:IBM Plex Mono,monospace">' + esc(s.changePct||"—") + '</td>'
       + '<td style="font-family:IBM Plex Mono,monospace;color:var(--text2);font-size:11px">' + (s.volume ? s.volume.toLocaleString() : "—") + '</td>'
       + '<td>' + scoreBar + '</td>'
-      + '<td style="font-size:10px;font-weight:600">' + (isDisposition ? '<span style="font-size:10px;font-weight:700;color:' + (s.dispositionType==='處置股'?'#f97316':s.dispositionType==='注意股'?'#fbbf24':'#6b7280') + '">' + esc(s.dispositionType||"—") + '</span>' : isLimitup ? '<span style="color:var(--text3);font-size:10px">' + esc(s.sector||"—") + '</span>' : '<span style="color:' + scoreColor + '">' + esc(s.grade||"—") + '</span>') + '</td>'
+      + '<td style="font-size:10px;font-weight:600">' + (isDisposition ? '<span style="font-size:10px;font-weight:700;color:' + (s.dispositionType==='處置股'?'#f97316':s.dispositionType==='注意股'?'#fbbf24':'#6b7280') + '">' + esc(s.dispositionType||"—") + '</span>' : isLimitup ? '<span style="color:var(--text3);font-size:10px">' + esc(s.sector||"—") + '</span>' : gradeCell) + '</td>'
       + '<td class="scan-suggest">' + ((isMomentum || isLimitup || isDisposition) && momentumTagsHtml ? momentumTagsHtml + (s.suggestion ? '<div style="font-size:10px;color:var(--text2);margin-top:2px">' + esc(s.suggestion) + '</div>' : '') : esc(s.suggestion||"觀察中")) + '</td>'
       + '<td>' + detailBar + '</td>'
       + '<td><button class="btn-deep">深入分析</button></td>';
